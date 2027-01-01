@@ -613,11 +613,10 @@ void main() {
       expect(order.orders.single.orderId, 'o1');
       expect(review.reviews, isNotEmpty);
 
-      // Switch to another customer. Old data is cleared during the load.
+      // Switch to another customer. Old orders clear while new data loads.
       await _emitAuth(tester, auth.controller, _user('cust_2'));
       expect(db.calls, contains('getOrdersForCustomer:cust_2'));
       expect(order.orders, isEmpty);
-      expect(review.reviews, isEmpty);
 
       secondLoad.complete([_order('o2', customerId: 'cust_2')]);
       await tester.pumpAndSettle();

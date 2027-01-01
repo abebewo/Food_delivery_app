@@ -58,17 +58,29 @@ class FoodDeliveryApp extends StatelessWidget {
     return MultiProvider(
       providers: [
         ChangeNotifierProvider(
+          lazy: false,
           create: (_) => AuthProvider()..initialize(),
         ),
         ChangeNotifierProvider(
+          lazy: false,
           create: (_) => RestaurantProvider()..loadData(),
         ),
         ChangeNotifierProvider(
+          lazy: false,
           create: (_) => CartProvider()..loadCart(),
         ),
-        ChangeNotifierProvider(create: (_) => OrderProvider()),
-        ChangeNotifierProvider(create: (_) => ReviewProvider()),
-        ChangeNotifierProvider(create: (_) => DeliveryProvider()),
+        ChangeNotifierProvider(
+          lazy: false,
+          create: (_) => OrderProvider(),
+        ),
+        ChangeNotifierProvider(
+          lazy: false,
+          create: (_) => ReviewProvider(),
+        ),
+        ChangeNotifierProvider(
+          lazy: false,
+          create: (_) => DeliveryProvider(),
+        ),
       ],
       child: UserDataScope(
         child: MaterialApp(
