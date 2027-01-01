@@ -1,0 +1,68 @@
+name: Flutter CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: flutter-ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  analyze-and-test:
+    name: Analyze and test (Flutter 3.50.4)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          # pubspec.yaml requires Dart ^3.14.4. Flutter 3.50.4 ships Dart 3.14.4.
+          flutter-version: 3.50.4
+          cache: true
+          pub-cache: true
+
+      - name: Show Flutter and Dart versions
+        run: flutter --version
+
+      - name: Install dependencies
+        id: pub_get
+        run: flutter pub get
+
+      - name: Analyze code
+        id: analyze
+        if: ${{ !cancelled() && steps.pub_get.outcome == 'success' }}
+        run: flutter analyze
+
+      - name: Run tests
+        id: test
+        if: ${{ !cancelled() && steps.pub_get.outcome == 'success' }}
+        run: flutter test
+
+      - name: Report results
+        if: ${{ always() }}
+        env:
+          PUB_GET_OUTCOME: ${{ steps.pub_get.outcome }}
+          ANALYZE_OUTCOME: ${{ steps.analyze.outcome }}
+          TEST_OUTCOME: ${{ steps.test.outcome }}
+        run: |
+          {
+            echo "### Flutter CI results"
+            echo ""
+            echo "| Step | Result |"
+            echo "| --- | --- |"
+            echo "| flutter pub get | ${PUB_GET_OUTCOME} |"
+            echo "| flutter analyze | ${ANALYZE_OUTCOME} |"
+            echo "| flutter test | ${TEST_OUTCOME} |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "flutter pub get: ${PUB_GET_OUTCOME}"
+          echo "flutter analyze: ${ANALYZE_OUTCOME}"
+          echo "flutter test: ${TEST_OUTCOME}"
