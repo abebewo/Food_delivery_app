@@ -112,20 +112,47 @@ class AuthService {
     if (AppConfig.useFirebase) {
       final firebaseUser = _auth.currentUser;
       if (firebaseUser == null) return null;
-      final profile = await _databaseService.getUser(firebaseUser.uid);
-      if (profile != null) return profile;
-      return UserModel(
-        userId: firebaseUser.uid,
-        fullName: firebaseUser.displayName ?? 'User',
-        email: firebaseUser.email ?? '',
-        phone: firebaseUser.phoneNumber ?? '',
-      );
+      return _loadFirebaseProfile(firebaseUser);
     }
 
     final prefs = await SharedPreferences.getInstance();
     final userId = prefs.getString(AppConfig.localSessionUserIdKey);
     if (userId == null) return null;
     return _findLocalUserById(userId);
+  }
+
+  /// Emits the signed-in user profile, or null when signed out.
+  ///
+  /// In Firebase mode this follows [FirebaseAuth.authStateChanges]. Every
+  /// auth change loads the profile from Firestore. In local demo mode this
+  /// restores the session from SharedPreferences once.
+  Stream<UserModel?> watchAuthState() {
+    if (!AppConfig.useFirebase) {
+      return Stream<UserModel?>.fromFuture(currentUser());
+    }
+
+    return _auth.authStateChanges().asyncMap((firebaseUser) async {
+      if (firebaseUser == null) return null;
+      return _loadFirebaseProfile(firebaseUser);
+    });
+  }
+
+  Future<UserModel> _loadFirebaseProfile(User firebaseUser) async {
+    try {
+      final profile = await _databaseService.getUser(firebaseUser.uid);
+      if (profile != null) return profile;
+    } catch (_) {
+      throw AuthException(
+        'Could not load your profile. Check your connection and try again.',
+      );
+    }
+
+    return UserModel(
+      userId: firebaseUser.uid,
+      fullName: firebaseUser.displayName ?? 'User',
+      email: firebaseUser.email ?? '',
+      phone: firebaseUser.phoneNumber ?? '',
+    );
   }
 
   Future<UserModel> updateProfile(UserModel user) async {

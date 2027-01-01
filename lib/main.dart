@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 import 'core/constants/app_config.dart';
 import 'core/constants/app_strings.dart';
 import 'core/theme/app_theme.dart';
+import 'core/widgets/user_data_scope.dart';
 import 'firebase_options.dart';
 import 'providers/auth_provider.dart';
 import 'providers/cart_provider.dart';
@@ -57,29 +58,37 @@ class FoodDeliveryApp extends StatelessWidget {
     return MultiProvider(
       providers: [
         ChangeNotifierProvider(
+          lazy: false,
           create: (_) => AuthProvider()..initialize(),
         ),
         ChangeNotifierProvider(
+          lazy: false,
           create: (_) => RestaurantProvider()..loadData(),
         ),
         ChangeNotifierProvider(
+          lazy: false,
           create: (_) => CartProvider()..loadCart(),
         ),
         ChangeNotifierProvider(
-          create: (_) => OrderProvider()..loadOrders(),
+          lazy: false,
+          create: (_) => OrderProvider(),
         ),
         ChangeNotifierProvider(
-          create: (_) => ReviewProvider()..loadReviews(),
+          lazy: false,
+          create: (_) => ReviewProvider(),
         ),
         ChangeNotifierProvider(
-          create: (_) => DeliveryProvider()..loadDeliveries(),
+          lazy: false,
+          create: (_) => DeliveryProvider(),
         ),
       ],
-      child: MaterialApp(
-        title: AppStrings.appName,
-        debugShowCheckedModeBanner: false,
-        theme: AppTheme.light,
-        home: const AuthGate(),
+      child: UserDataScope(
+        child: MaterialApp(
+          title: AppStrings.appName,
+          debugShowCheckedModeBanner: false,
+          theme: AppTheme.light,
+          home: const AuthGate(),
+        ),
       ),
     );
   }

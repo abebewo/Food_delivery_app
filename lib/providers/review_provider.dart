@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
@@ -29,24 +30,85 @@ class ReviewProvider extends ChangeNotifier {
   final List<ReviewModel> _reviews = [];
   bool _isLoading = false;
   bool _isSubmitting = false;
+  int _loadVersion = 0;
+  String? _errorMessage;
+  StreamSubscription<List<ReviewModel>>? _realtimeSubscription;
+  int _streamGeneration = 0;
+  bool _disposed = false;
 
   List<ReviewModel> get reviews => List.unmodifiable(_reviews);
   bool get isLoading => _isLoading;
   bool get isSubmitting => _isSubmitting;
+  String? get errorMessage => _errorMessage;
+
+  /// Watches all reviews in Firebase mode. Public read under current rules.
+  void startRealtime() {
+    if (_disposed || !AppConfig.useFirebase) return;
+    if (_realtimeSubscription != null) return;
+
+    final generation = ++_streamGeneration;
+    _loadVersion++;
+    _isLoading = true;
+    _errorMessage = null;
+    notifyListeners();
+
+    _realtimeSubscription = _databaseService.watchReviews().listen(
+      (reviews) {
+        if (_disposed || generation != _streamGeneration) return;
+        _reviews
+          ..clear()
+          ..addAll(reviews);
+        _reviews.sort((a, b) => b.createdAt.compareTo(a.createdAt));
+        _isLoading = false;
+        _errorMessage = null;
+        notifyListeners();
+      },
+      onError: (Object error, StackTrace stackTrace) {
+        if (_disposed || generation != _streamGeneration) return;
+        _isLoading = false;
+        _errorMessage =
+            'Could not load live reviews. Please check your connection.';
+        notifyListeners();
+      },
+      onDone: () {
+        if (_disposed || generation != _streamGeneration) return;
+        _realtimeSubscription = null;
+        if (_isLoading) {
+          _isLoading = false;
+          notifyListeners();
+        }
+      },
+    );
+  }
+
+  /// Cancels the live review listener. Does not clear current data.
+  void stopRealtime() {
+    _streamGeneration++;
+    final subscription = _realtimeSubscription;
+    _realtimeSubscription = null;
+    if (subscription != null) {
+      unawaited(subscription.cancel());
+    }
+  }
 
   /// Loads reviews from Firestore or local storage (seeding demo reviews once).
   Future<void> loadReviews() async {
+    if (AppConfig.useFirebase && _realtimeSubscription != null) return;
+    final requestId = ++_loadVersion;
     _isLoading = true;
+    _errorMessage = null;
     notifyListeners();
 
     try {
       if (AppConfig.useFirebase) {
         final remote = await _databaseService.getReviews();
+        if (requestId != _loadVersion) return;
         _reviews
           ..clear()
           ..addAll(remote);
       } else if (persistLocally) {
         final local = await _loadLocalReviews();
+        if (requestId != _loadVersion) return;
         _reviews
           ..clear()
           ..addAll(local.isNotEmpty || !seedDemoReviews
@@ -58,14 +120,30 @@ class ReviewProvider extends ChangeNotifier {
           ..addAll(DemoData.sampleReviews);
       }
       _reviews.sort((a, b) => b.createdAt.compareTo(a.createdAt));
-    } catch (_) {
-      if (_reviews.isEmpty && seedDemoReviews) {
+      _errorMessage = null;
+    } catch (error) {
+      if (requestId != _loadVersion) return;
+      _errorMessage = 'Could not load reviews. Please check your connection.';
+      if (!AppConfig.useFirebase && _reviews.isEmpty && seedDemoReviews) {
         _reviews.addAll(DemoData.sampleReviews);
       }
     } finally {
-      _isLoading = false;
-      notifyListeners();
+      if (requestId == _loadVersion) {
+        _isLoading = false;
+        notifyListeners();
+      }
     }
+  }
+
+  /// Clears all reviews and ignores any load or stream that is still active.
+  void clear() {
+    _loadVersion++;
+    stopRealtime();
+    if (_reviews.isEmpty && !_isLoading && _errorMessage == null) return;
+    _reviews.clear();
+    _isLoading = false;
+    _errorMessage = null;
+    notifyListeners();
   }
 
   /// All reviews tied to [restaurantId] (restaurant & food reviews).
@@ -207,7 +285,7 @@ class ReviewProvider extends ChangeNotifier {
         await _databaseService.createReview(review);
       }
 
-      _reviews.insert(0, review);
+      _upsertReview(review);
       if (persistLocally && !AppConfig.useFirebase) {
         await _saveLocalReviews();
       }
@@ -236,5 +314,22 @@ class ReviewProvider extends ChangeNotifier {
     final prefs = await SharedPreferences.getInstance();
     final raw = jsonEncode(_reviews.map((review) => review.toMap()).toList());
     await prefs.setString(AppConfig.localReviewsKey, raw);
+  }
+
+  void _upsertReview(ReviewModel review) {
+    final index =
+        _reviews.indexWhere((item) => item.reviewId == review.reviewId);
+    if (index >= 0) {
+      _reviews[index] = review;
+    } else {
+      _reviews.insert(0, review);
+    }
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    stopRealtime();
+    super.dispose();
   }
 }

@@ -45,7 +45,26 @@ jobs:
       - name: Run tests
         id: test
         if: ${{ !cancelled() && steps.pub_get.outcome == 'success' }}
-        run: flutter test
+        shell: bash
+        run: |
+          set -o pipefail
+          flutter test --reporter expanded 2>&1 | tee flutter_test_output.log
+
+      - name: Report failed tests
+        if: ${{ always() && steps.test.outcome == 'failure' }}
+        shell: bash
+        run: |
+          if [ -f flutter_test_output.log ]; then
+            grep -E '\[E\]' flutter_test_output.log | head -n 15 | while IFS= read -r line; do
+              echo "::error title=Failed test::${line}"
+            done
+            grep -E 'Expected:|Actual:|Which:|TimeoutException|Exception:|[0-9]+ tests? passed' flutter_test_output.log | head -n 15 | while IFS= read -r line; do
+              echo "::error title=Test error::${line}"
+            done
+            tail -n 10 flutter_test_output.log | while IFS= read -r line; do
+              echo "::error title=Test log::${line}"
+            done
+          fi
 
       - name: Report results
         if: ${{ always() }}
