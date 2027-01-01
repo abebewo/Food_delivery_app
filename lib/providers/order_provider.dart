@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
@@ -29,6 +30,10 @@ class OrderProvider extends ChangeNotifier {
   bool _isPlacingOrder = false;
   String? _errorMessage;
   int _loadVersion = 0;
+  StreamSubscription<List<OrderModel>>? _realtimeSubscription;
+  String? _realtimeScope;
+  int _streamGeneration = 0;
+  bool _disposed = false;
 
   List<OrderModel> get orders => List.unmodifiable(_orders);
   bool get isLoading => _isLoading;
@@ -123,9 +128,92 @@ class OrderProvider extends ChangeNotifier {
     );
   }
 
-  /// Clears all orders and ignores any load that is still in progress.
+  /// Watches only [customerId]'s own orders in Firebase mode.
+  void startRealtimeForCustomer(String customerId) {
+    if (customerId.isEmpty) return;
+    _startRealtime(
+      'customer:$customerId',
+      () => _databaseService.watchOrdersForCustomer(customerId),
+    );
+  }
+
+  /// Watches all orders for a restaurant administrator.
+  void startRealtimeForAdmin() {
+    _startRealtime('admin', () => _databaseService.watchAllOrders());
+  }
+
+  /// Watches only [deliveryPersonId]'s orders and ready-for-pickup orders.
+  void startRealtimeForDeliveryPerson(String deliveryPersonId) {
+    if (deliveryPersonId.isEmpty) return;
+    _startRealtime(
+      'delivery:$deliveryPersonId',
+      () =>
+          _databaseService.watchOrdersForDeliveryPerson(deliveryPersonId),
+    );
+  }
+
+  /// Cancels the live order listener. Does not clear current data.
+  void stopRealtime() {
+    _cancelRealtime();
+  }
+
+  void _startRealtime(
+    String scope,
+    Stream<List<OrderModel>> Function() createStream,
+  ) {
+    if (_disposed || !AppConfig.useFirebase) return;
+    if (_realtimeScope == scope && _realtimeSubscription != null) return;
+
+    _cancelRealtime();
+    final generation = _streamGeneration;
+    _realtimeScope = scope;
+    _isLoading = true;
+    _errorMessage = null;
+    notifyListeners();
+
+    _realtimeSubscription = createStream().listen(
+      (orders) {
+        if (_disposed || generation != _streamGeneration) return;
+        _orders
+          ..clear()
+          ..addAll(orders);
+        _sortOrders();
+        _isLoading = false;
+        _errorMessage = null;
+        notifyListeners();
+      },
+      onError: (Object error, StackTrace stackTrace) {
+        if (_disposed || generation != _streamGeneration) return;
+        _isLoading = false;
+        _errorMessage =
+            'Could not load live orders. Please check your connection.';
+        notifyListeners();
+      },
+      onDone: () {
+        if (_disposed || generation != _streamGeneration) return;
+        _realtimeSubscription = null;
+        if (_isLoading) {
+          _isLoading = false;
+          notifyListeners();
+        }
+      },
+    );
+  }
+
+  void _cancelRealtime() {
+    _streamGeneration++;
+    final subscription = _realtimeSubscription;
+    _realtimeSubscription = null;
+    _realtimeScope = null;
+    if (subscription != null) {
+      unawaited(subscription.cancel());
+    }
+  }
+
+  /// Clears all orders and ignores any load or stream that is still active.
   void clear() {
     _loadVersion++;
+    _cancelRealtime();
     if (_orders.isEmpty && !_isLoading && _errorMessage == null) return;
     _orders.clear();
     _isLoading = false;
@@ -136,6 +224,7 @@ class OrderProvider extends ChangeNotifier {
   Future<void> _loadOrders(
     Future<List<OrderModel>> Function()? loadRemote,
   ) async {
+    if (AppConfig.useFirebase && _realtimeSubscription != null) return;
     final requestId = ++_loadVersion;
     _isLoading = true;
     _errorMessage = null;
@@ -155,7 +244,7 @@ class OrderProvider extends ChangeNotifier {
         _orders
           ..clear()
           ..addAll(loaded);
-        _orders.sort((a, b) => b.createdAt.compareTo(a.createdAt));
+        _sortOrders();
       }
     } catch (error) {
       if (requestId != _loadVersion) return;
@@ -234,7 +323,7 @@ class OrderProvider extends ChangeNotifier {
         await _databaseService.createOrder(order);
       }
 
-      _orders.insert(0, order);
+      _upsertOrder(order);
       if (persistLocally && !AppConfig.useFirebase) {
         await _saveLocalOrders();
       }
@@ -291,5 +380,26 @@ class OrderProvider extends ChangeNotifier {
     final prefs = await SharedPreferences.getInstance();
     final raw = jsonEncode(_orders.map((order) => order.toMap()).toList());
     await prefs.setString(AppConfig.localOrdersKey, raw);
+  }
+
+  void _upsertOrder(OrderModel order) {
+    final index = _orders.indexWhere((item) => item.orderId == order.orderId);
+    if (index >= 0) {
+      _orders[index] = order;
+    } else {
+      _orders.insert(0, order);
+    }
+    _sortOrders();
+  }
+
+  void _sortOrders() {
+    _orders.sort((a, b) => b.createdAt.compareTo(a.createdAt));
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _cancelRealtime();
+    super.dispose();
   }
 }

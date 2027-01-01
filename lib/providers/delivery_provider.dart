@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
@@ -21,9 +22,86 @@ class DeliveryProvider extends ChangeNotifier {
   final List<DeliveryModel> _deliveries = [];
   bool _isLoading = false;
   int _loadVersion = 0;
+  String? _errorMessage;
+  StreamSubscription<List<DeliveryModel>>? _realtimeSubscription;
+  String? _realtimeScope;
+  int _streamGeneration = 0;
+  bool _disposed = false;
 
   List<DeliveryModel> get deliveries => List.unmodifiable(_deliveries);
   bool get isLoading => _isLoading;
+  String? get errorMessage => _errorMessage;
+
+  /// Watches all deliveries for a restaurant administrator.
+  void startRealtimeForAdmin() {
+    _startRealtime('admin', () => _databaseService.watchAllDeliveries());
+  }
+
+  /// Watches only [deliveryPersonId]'s own deliveries.
+  void startRealtimeForDeliveryPerson(String deliveryPersonId) {
+    if (deliveryPersonId.isEmpty) return;
+    _startRealtime(
+      'delivery:$deliveryPersonId',
+      () => _databaseService.watchDeliveriesForPerson(deliveryPersonId),
+    );
+  }
+
+  /// Cancels the live delivery listener. Does not clear current data.
+  void stopRealtime() {
+    _cancelRealtime();
+  }
+
+  void _startRealtime(
+    String scope,
+    Stream<List<DeliveryModel>> Function() createStream,
+  ) {
+    if (_disposed || !AppConfig.useFirebase) return;
+    if (_realtimeScope == scope && _realtimeSubscription != null) return;
+
+    _cancelRealtime();
+    final generation = _streamGeneration;
+    _realtimeScope = scope;
+    _isLoading = true;
+    _errorMessage = null;
+    notifyListeners();
+
+    _realtimeSubscription = createStream().listen(
+      (deliveries) {
+        if (_disposed || generation != _streamGeneration) return;
+        _deliveries
+          ..clear()
+          ..addAll(deliveries);
+        _isLoading = false;
+        _errorMessage = null;
+        notifyListeners();
+      },
+      onError: (Object error, StackTrace stackTrace) {
+        if (_disposed || generation != _streamGeneration) return;
+        _isLoading = false;
+        _errorMessage =
+            'Could not load live deliveries. Please check your connection.';
+        notifyListeners();
+      },
+      onDone: () {
+        if (_disposed || generation != _streamGeneration) return;
+        _realtimeSubscription = null;
+        if (_isLoading) {
+          _isLoading = false;
+          notifyListeners();
+        }
+      },
+    );
+  }
+
+  void _cancelRealtime() {
+    _streamGeneration++;
+    final subscription = _realtimeSubscription;
+    _realtimeSubscription = null;
+    _realtimeScope = null;
+    if (subscription != null) {
+      unawaited(subscription.cancel());
+    }
+  }
 
   Future<void> loadDeliveries() {
     return _loadDeliveries(() => _databaseService.getDeliveries());
@@ -41,20 +119,24 @@ class DeliveryProvider extends ChangeNotifier {
     );
   }
 
-  /// Clears all deliveries and ignores any load that is still in progress.
+  /// Clears all deliveries and ignores any load or stream that is still active.
   void clear() {
     _loadVersion++;
-    if (_deliveries.isEmpty && !_isLoading) return;
+    _cancelRealtime();
+    if (_deliveries.isEmpty && !_isLoading && _errorMessage == null) return;
     _deliveries.clear();
     _isLoading = false;
+    _errorMessage = null;
     notifyListeners();
   }
 
   Future<void> _loadDeliveries(
     Future<List<DeliveryModel>> Function() loadRemote,
   ) async {
+    if (AppConfig.useFirebase && _realtimeSubscription != null) return;
     final requestId = ++_loadVersion;
     _isLoading = true;
+    _errorMessage = null;
     notifyListeners();
 
     try {
@@ -70,8 +152,14 @@ class DeliveryProvider extends ChangeNotifier {
           ..clear()
           ..addAll(loaded);
       }
-    } catch (_) {
-      // Keep running with in-memory list if storage is unavailable.
+      _errorMessage = null;
+    } catch (error) {
+      if (requestId != _loadVersion) return;
+      if (AppConfig.useFirebase) {
+        _errorMessage =
+            'Could not load deliveries. Please check your connection.';
+      }
+      // In demo mode, keep the in-memory list if storage is unavailable.
     } finally {
       if (requestId == _loadVersion) {
         _isLoading = false;
@@ -173,5 +261,12 @@ class DeliveryProvider extends ChangeNotifier {
     final raw =
         jsonEncode(_deliveries.map((delivery) => delivery.toMap()).toList());
     await prefs.setString(AppConfig.localDeliveriesKey, raw);
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _cancelRealtime();
+    super.dispose();
   }
 }

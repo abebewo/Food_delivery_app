@@ -9,7 +9,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:food_delivery_app/core/constants/app_config.dart';
 import 'package:food_delivery_app/core/widgets/user_data_scope.dart';
 import 'package:food_delivery_app/main.dart';
+import 'package:food_delivery_app/models/cart_item_model.dart';
 import 'package:food_delivery_app/models/delivery_model.dart';
+import 'package:food_delivery_app/models/food_model.dart';
 import 'package:food_delivery_app/models/order_model.dart';
 import 'package:food_delivery_app/models/review_model.dart';
 import 'package:food_delivery_app/models/user_model.dart';
@@ -110,54 +112,101 @@ DeliveryModel _delivery(
 
 class _FakeDatabaseService extends DatabaseService {
   final List<String> calls = [];
-  final Map<String, List<OrderModel>> ordersByCustomer = {};
-  final Map<String, Completer<List<OrderModel>>> pendingByCustomer = {};
-  List<OrderModel> allOrders = const [];
-  List<OrderModel> deliveryPersonOrders = const [];
-  List<ReviewModel> reviews = const [];
-  List<DeliveryModel> deliveries = const [];
-  List<DeliveryModel> personDeliveries = const [];
+  final Map<String, StreamController<List<OrderModel>>>
+      _customerOrderStreams = {};
+  final Map<String, StreamController<List<DeliveryModel>>>
+      _personDeliveryStreams = {};
+  final StreamController<List<OrderModel>> adminOrderStream =
+      StreamController.broadcast();
+  final StreamController<List<OrderModel>> deliveryOrderStream =
+      StreamController.broadcast();
+  final StreamController<List<ReviewModel>> reviewStream =
+      StreamController.broadcast();
+  final StreamController<List<DeliveryModel>> allDeliveryStream =
+      StreamController.broadcast();
 
-  @override
-  Future<List<OrderModel>> getOrdersForCustomer(String customerId) async {
-    calls.add('getOrdersForCustomer:$customerId');
-    final pending = pendingByCustomer.remove(customerId);
-    if (pending != null) return pending.future;
-    return ordersByCustomer[customerId] ?? const [];
+  Future<void> Function(OrderModel order)? onCreateOrder;
+  Future<void> Function(ReviewModel review)? onCreateReview;
+
+  StreamController<List<OrderModel>> customerOrderStream(String customerId) {
+    return _customerOrderStreams.putIfAbsent(
+      customerId,
+      () => StreamController<List<OrderModel>>.broadcast(),
+    );
   }
 
-  @override
-  Future<List<OrderModel>> getAllOrders() async {
-    calls.add('getAllOrders');
-    return allOrders;
-  }
-
-  @override
-  Future<List<OrderModel>> getOrdersForDeliveryPerson(
+  StreamController<List<DeliveryModel>> personDeliveryStream(
     String deliveryPersonId,
-  ) async {
-    calls.add('getOrdersForDeliveryPerson:$deliveryPersonId');
-    return deliveryPersonOrders;
+  ) {
+    return _personDeliveryStreams.putIfAbsent(
+      deliveryPersonId,
+      () => StreamController<List<DeliveryModel>>.broadcast(),
+    );
   }
 
   @override
-  Future<List<ReviewModel>> getReviews() async {
-    calls.add('getReviews');
-    return reviews;
+  Stream<List<OrderModel>> watchOrdersForCustomer(String customerId) {
+    calls.add('watchOrdersForCustomer:$customerId');
+    return customerOrderStream(customerId).stream;
   }
 
   @override
-  Future<List<DeliveryModel>> getDeliveries() async {
-    calls.add('getDeliveries');
-    return deliveries;
+  Stream<List<OrderModel>> watchAllOrders() {
+    calls.add('watchAllOrders');
+    return adminOrderStream.stream;
   }
 
   @override
-  Future<List<DeliveryModel>> getDeliveriesForPerson(
+  Stream<List<OrderModel>> watchOrdersForDeliveryPerson(
     String deliveryPersonId,
-  ) async {
-    calls.add('getDeliveriesForPerson:$deliveryPersonId');
-    return personDeliveries;
+  ) {
+    calls.add('watchOrdersForDeliveryPerson:$deliveryPersonId');
+    return deliveryOrderStream.stream;
+  }
+
+  @override
+  Stream<List<ReviewModel>> watchReviews() {
+    calls.add('watchReviews');
+    return reviewStream.stream;
+  }
+
+  @override
+  Stream<List<DeliveryModel>> watchAllDeliveries() {
+    calls.add('watchAllDeliveries');
+    return allDeliveryStream.stream;
+  }
+
+  @override
+  Stream<List<DeliveryModel>> watchDeliveriesForPerson(
+    String deliveryPersonId,
+  ) {
+    calls.add('watchDeliveriesForPerson:$deliveryPersonId');
+    return personDeliveryStream(deliveryPersonId).stream;
+  }
+
+  @override
+  Future<void> createOrder(OrderModel order) async {
+    calls.add('createOrder:${order.orderId}');
+    await onCreateOrder?.call(order);
+  }
+
+  @override
+  Future<void> createReview(ReviewModel review) async {
+    calls.add('createReview:${review.reviewId}');
+    await onCreateReview?.call(review);
+  }
+
+  Future<void> closeStreams() async {
+    for (final controller in _customerOrderStreams.values) {
+      await controller.close();
+    }
+    for (final controller in _personDeliveryStreams.values) {
+      await controller.close();
+    }
+    await adminOrderStream.close();
+    await deliveryOrderStream.close();
+    await reviewStream.close();
+    await allDeliveryStream.close();
   }
 }
 
@@ -411,9 +460,7 @@ void main() {
 
     testWidgets('UserDataScope loads nothing while signed out',
         (WidgetTester tester) async {
-      final db = _FakeDatabaseService()
-        ..ordersByCustomer['cust_1'] = [_order('o1')]
-        ..reviews = [_review('r1')];
+      final db = _FakeDatabaseService();
       final order = OrderProvider(databaseService: db, persistLocally: false);
       final review = ReviewProvider(
         databaseService: db,
@@ -439,15 +486,12 @@ void main() {
       expect(review.reviews, isEmpty);
       expect(delivery.deliveries, isEmpty);
       await auth.controller.close();
+      await db.closeStreams();
     });
 
-    testWidgets('authenticated customer loads only own orders and reviews',
+    testWidgets('authenticated customer watches only own orders and reviews',
         (WidgetTester tester) async {
-      final db = _FakeDatabaseService()
-        ..ordersByCustomer['cust_1'] = [_order('o1', customerId: 'cust_1')]
-        ..ordersByCustomer['cust_2'] = [_order('o2', customerId: 'cust_2')]
-        ..allOrders = [_order('o2', customerId: 'cust_2')]
-        ..reviews = [_review('r1')];
+      final db = _FakeDatabaseService();
       final order = OrderProvider(databaseService: db, persistLocally: false);
       final review = ReviewProvider(
         databaseService: db,
@@ -469,27 +513,40 @@ void main() {
       await tester.pumpAndSettle();
       await _emitAuth(tester, auth.controller, _user('cust_1'));
 
-      expect(db.calls, contains('getOrdersForCustomer:cust_1'));
-      expect(db.calls, contains('getReviews'));
-      expect(db.calls, isNot(contains('getAllOrders')));
+      expect(db.calls, contains('watchOrdersForCustomer:cust_1'));
+      expect(db.calls, contains('watchReviews'));
+      expect(db.calls, isNot(contains('watchAllOrders')));
       expect(
         db.calls.where((call) => call.contains('Delivery')),
         isEmpty,
       );
+
+      db.customerOrderStream('cust_1').add([
+        _order('o1', customerId: 'cust_1'),
+      ]);
+      db.customerOrderStream('cust_2').add([
+        _order('o2', customerId: 'cust_2'),
+      ]);
+      db.reviewStream.add([_review('r1')]);
+      await tester.pump();
+      await tester.pump();
+
       expect(order.orders.length, 1);
       expect(order.orders.single.orderId, 'o1');
       expect(order.orders.single.customerId, 'cust_1');
       expect(review.reviews.single.reviewId, 'r1');
       expect(delivery.deliveries, isEmpty);
+      expect(
+        db.calls.where((call) => call.contains('cust_2')),
+        isEmpty,
+      );
       await auth.controller.close();
+      await db.closeStreams();
     });
 
-    testWidgets('authenticated admin loads all orders and deliveries',
+    testWidgets('authenticated admin watches all orders and deliveries',
         (WidgetTester tester) async {
-      final db = _FakeDatabaseService()
-        ..allOrders = [_order('oa')]
-        ..reviews = [_review('ra')]
-        ..deliveries = [_delivery('da')];
+      final db = _FakeDatabaseService();
       final order = OrderProvider(databaseService: db, persistLocally: false);
       final review = ReviewProvider(
         databaseService: db,
@@ -515,31 +572,34 @@ void main() {
         _user('admin_1', role: UserRole.restaurantAdmin),
       );
 
-      expect(db.calls, contains('getAllOrders'));
-      expect(db.calls, contains('getDeliveries'));
-      expect(db.calls, contains('getReviews'));
+      expect(db.calls, contains('watchAllOrders'));
+      expect(db.calls, contains('watchAllDeliveries'));
+      expect(db.calls, contains('watchReviews'));
       expect(
-        db.calls.where((call) => call.startsWith('getOrdersForCustomer')),
+        db.calls.where((call) => call.startsWith('watchOrdersForCustomer')),
         isEmpty,
       );
       expect(
         db.calls.where((call) => call.contains('ForPerson')),
         isEmpty,
       );
+
+      db.adminOrderStream.add([_order('oa')]);
+      db.allDeliveryStream.add([_delivery('da')]);
+      db.reviewStream.add([_review('ra')]);
+      await tester.pump();
+      await tester.pump();
+
       expect(order.orders.single.orderId, 'oa');
       expect(delivery.deliveries.single.deliveryId, 'da');
       expect(review.reviews.single.reviewId, 'ra');
       await auth.controller.close();
+      await db.closeStreams();
     });
 
-    testWidgets('delivery person loads only scoped orders and deliveries',
+    testWidgets('delivery person watches only scoped orders and deliveries',
         (WidgetTester tester) async {
-      final db = _FakeDatabaseService()
-        ..deliveryPersonOrders = [
-          _order('od', status: OrderStatus.readyForPickup),
-        ]
-        ..personDeliveries = [_delivery('dd', orderId: 'od')]
-        ..reviews = [_review('rd')];
+      final db = _FakeDatabaseService();
       final order = OrderProvider(databaseService: db, persistLocally: false);
       final review = ReviewProvider(
         databaseService: db,
@@ -567,29 +627,37 @@ void main() {
 
       expect(
         db.calls,
-        contains('getOrdersForDeliveryPerson:driver_1'),
+        contains('watchOrdersForDeliveryPerson:driver_1'),
       );
-      expect(db.calls, contains('getDeliveriesForPerson:driver_1'));
-      expect(db.calls, contains('getReviews'));
-      expect(db.calls, isNot(contains('getAllOrders')));
-      expect(db.calls, isNot(contains('getDeliveries')));
+      expect(db.calls, contains('watchDeliveriesForPerson:driver_1'));
+      expect(db.calls, contains('watchReviews'));
+      expect(db.calls, isNot(contains('watchAllOrders')));
+      expect(db.calls, isNot(contains('watchAllDeliveries')));
       expect(
-        db.calls.where((call) => call.startsWith('getOrdersForCustomer')),
+        db.calls.where((call) => call.startsWith('watchOrdersForCustomer')),
         isEmpty,
       );
+
+      db.deliveryOrderStream.add([
+        _order('od', status: OrderStatus.readyForPickup),
+      ]);
+      db.personDeliveryStream('driver_1').add([
+        _delivery('dd', orderId: 'od'),
+      ]);
+      db.reviewStream.add([_review('rd')]);
+      await tester.pump();
+      await tester.pump();
+
       expect(order.orders.single.orderId, 'od');
       expect(delivery.deliveries.single.deliveryId, 'dd');
       expect(review.reviews.single.reviewId, 'rd');
       await auth.controller.close();
+      await db.closeStreams();
     });
 
     testWidgets('account switch clears old data and logout clears all data',
         (WidgetTester tester) async {
-      final db = _FakeDatabaseService()
-        ..ordersByCustomer['cust_1'] = [_order('o1', customerId: 'cust_1')]
-        ..reviews = [_review('r1')];
-      final secondLoad = Completer<List<OrderModel>>();
-      db.pendingByCustomer['cust_2'] = secondLoad;
+      final db = _FakeDatabaseService();
       final order = OrderProvider(databaseService: db, persistLocally: false);
       final review = ReviewProvider(
         databaseService: db,
@@ -610,31 +678,52 @@ void main() {
       );
       await tester.pumpAndSettle();
       await _emitAuth(tester, auth.controller, _user('cust_1'));
+
+      db.customerOrderStream('cust_1').add([
+        _order('o1', customerId: 'cust_1'),
+      ]);
+      db.reviewStream.add([_review('r1')]);
+      await tester.pump();
+      await tester.pump();
       expect(order.orders.single.orderId, 'o1');
       expect(review.reviews, isNotEmpty);
 
-      // Switch to another customer. Old orders clear while new data loads.
+      // Switch to another customer. Old listeners stop and old data clears.
       await _emitAuth(tester, auth.controller, _user('cust_2'));
-      expect(db.calls, contains('getOrdersForCustomer:cust_2'));
+      expect(db.calls, contains('watchOrdersForCustomer:cust_2'));
+      expect(db.customerOrderStream('cust_1').hasListener, isFalse);
+      expect(db.customerOrderStream('cust_2').hasListener, isTrue);
+      expect(order.orders, isEmpty);
+      expect(review.reviews, isEmpty);
+
+      db.customerOrderStream('cust_1').add([
+        _order('o1_late', customerId: 'cust_1'),
+      ]);
+      await tester.pump();
+      await tester.pump();
       expect(order.orders, isEmpty);
 
-      secondLoad.complete([_order('o2', customerId: 'cust_2')]);
-      await tester.pumpAndSettle();
+      db.customerOrderStream('cust_2').add([
+        _order('o2', customerId: 'cust_2'),
+      ]);
+      await tester.pump();
+      await tester.pump();
       expect(order.orders.single.orderId, 'o2');
 
-      // Logout clears all user-specific data.
+      // Logout cancels all listeners and clears all user-specific data.
       await _emitAuth(tester, auth.controller, null);
+      expect(db.customerOrderStream('cust_2').hasListener, isFalse);
+      expect(db.reviewStream.hasListener, isFalse);
       expect(order.orders, isEmpty);
       expect(review.reviews, isEmpty);
       expect(delivery.deliveries, isEmpty);
       await auth.controller.close();
+      await db.closeStreams();
     });
 
-    testWidgets('logout ignores a late response from an earlier load',
+    testWidgets('logout cancels streams and ignores later events',
         (WidgetTester tester) async {
       final db = _FakeDatabaseService();
-      final pending = Completer<List<OrderModel>>();
-      db.pendingByCustomer['cust_1'] = pending;
       final order = OrderProvider(databaseService: db, persistLocally: false);
       final review = ReviewProvider(
         databaseService: db,
@@ -656,14 +745,19 @@ void main() {
       await tester.pumpAndSettle();
       await _emitAuth(tester, auth.controller, _user('cust_1'));
       expect(order.isLoading, isTrue);
+      expect(db.customerOrderStream('cust_1').hasListener, isTrue);
 
       await _emitAuth(tester, auth.controller, null);
-      pending.complete([_order('o1')]);
-      await tester.pumpAndSettle();
-
+      expect(db.customerOrderStream('cust_1').hasListener, isFalse);
       expect(order.orders, isEmpty);
       expect(order.isLoading, isFalse);
+
+      db.customerOrderStream('cust_1').add([_order('o1')]);
+      await tester.pump();
+      await tester.pump();
+      expect(order.orders, isEmpty);
       await auth.controller.close();
+      await db.closeStreams();
     });
 
     testWidgets('demo mode startup restores session and loads local orders',
@@ -696,6 +790,388 @@ void main() {
       expect(reviewProvider.reviews, isNotEmpty);
       expect(restaurantProvider.restaurants, isNotEmpty);
       expect(cartProvider.isLoaded, isTrue);
+    });
+  });
+
+  group('Phase 11 — Task 3: real-time updates', () {
+    test('live order status changes update the customer provider', () async {
+      final db = _FakeDatabaseService();
+      final provider = OrderProvider(databaseService: db, persistLocally: false);
+      AppConfig.useFirebase = true;
+
+      provider.startRealtimeForCustomer('cust_1');
+      final controller = db.customerOrderStream('cust_1');
+      controller.add([_order('o1')]);
+      await Future<void>.delayed(Duration.zero);
+      expect(provider.orderById('o1')?.orderStatus, OrderStatus.orderPlaced);
+
+      controller.add([
+        _order('o1').copyWith(orderStatus: OrderStatus.delivered),
+      ]);
+      await Future<void>.delayed(Duration.zero);
+
+      expect(provider.orderById('o1')?.orderStatus, OrderStatus.delivered);
+      expect(provider.errorMessage, isNull);
+      expect(
+        db.calls.where((call) => call == 'watchOrdersForCustomer:cust_1').length,
+        1,
+      );
+
+      provider.dispose();
+      await Future<void>.delayed(Duration.zero);
+      expect(controller.hasListener, isFalse);
+      await db.closeStreams();
+    });
+
+    test('new review snapshots update the review list', () async {
+      final db = _FakeDatabaseService();
+      final provider = ReviewProvider(
+        databaseService: db,
+        persistLocally: false,
+        seedDemoReviews: false,
+      );
+      AppConfig.useFirebase = true;
+
+      provider.startRealtime();
+      db.reviewStream.add([_review('r1')]);
+      await Future<void>.delayed(Duration.zero);
+      expect(provider.reviews.length, 1);
+
+      db.reviewStream.add([_review('r2'), _review('r1')]);
+      await Future<void>.delayed(Duration.zero);
+
+      expect(provider.reviews.length, 2);
+      expect(provider.reviews.any((review) => review.reviewId == 'r2'), isTrue);
+      provider.dispose();
+      await db.closeStreams();
+    });
+
+    test('delivery order merge removes duplicate order IDs', () {
+      final ready = _order('shared', status: OrderStatus.readyForPickup);
+      final readyOnly = _order(
+        'ready_only',
+        status: OrderStatus.readyForPickup,
+      );
+      final assigned = _order(
+        'shared',
+        status: OrderStatus.outForDelivery,
+      );
+
+      final merged = DatabaseService.combineDeliveryOrders(
+        readyOrders: [ready, readyOnly],
+        assignedOrders: [assigned],
+      );
+
+      expect(merged.length, 2);
+      expect(
+        merged.singleWhere((order) => order.orderId == 'shared').orderStatus,
+        OrderStatus.outForDelivery,
+      );
+    });
+
+    test('delivery assignments update admin and delivery providers', () async {
+      final db = _FakeDatabaseService();
+      final admin = DeliveryProvider(
+        databaseService: db,
+        persistLocally: false,
+      );
+      final driver = DeliveryProvider(
+        databaseService: db,
+        persistLocally: false,
+      );
+      AppConfig.useFirebase = true;
+
+      admin.startRealtimeForAdmin();
+      driver.startRealtimeForDeliveryPerson('driver_1');
+
+      final first = _delivery('d1', orderId: 'o1');
+      db.allDeliveryStream.add([first]);
+      db.personDeliveryStream('driver_1').add([first]);
+      await Future<void>.delayed(Duration.zero);
+      expect(admin.deliveries.length, 1);
+      expect(driver.deliveries.length, 1);
+
+      final updated = first.copyWith(
+        deliveryStatus: DeliveryStatus.onTheWay,
+        currentLocation: 'On the way',
+      );
+      final second = _delivery('d2', orderId: 'o2');
+      db.allDeliveryStream.add([updated, second]);
+      db.personDeliveryStream('driver_1').add([updated]);
+      await Future<void>.delayed(Duration.zero);
+
+      expect(admin.deliveries.length, 2);
+      expect(driver.deliveries.length, 1);
+      expect(
+        driver.deliveries.single.deliveryStatus,
+        DeliveryStatus.onTheWay,
+      );
+      expect(driver.deliveries.single.currentLocation, 'On the way');
+      admin.dispose();
+      driver.dispose();
+      await db.closeStreams();
+    });
+
+    test('stream errors set errors and do not load demo data', () async {
+      final db = _FakeDatabaseService();
+      final order = OrderProvider(databaseService: db, persistLocally: false);
+      final review = ReviewProvider(
+        databaseService: db,
+        persistLocally: false,
+        seedDemoReviews: true,
+      );
+      final delivery = DeliveryProvider(
+        databaseService: db,
+        persistLocally: false,
+      );
+      AppConfig.useFirebase = true;
+
+      order.startRealtimeForCustomer('cust_1');
+      review.startRealtime();
+      delivery.startRealtimeForDeliveryPerson('driver_1');
+
+      db.customerOrderStream('cust_1').addError(StateError('offline'));
+      db.reviewStream.addError(StateError('offline'));
+      db.personDeliveryStream('driver_1').addError(StateError('offline'));
+      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(Duration.zero);
+
+      expect(order.errorMessage, isNotNull);
+      expect(review.errorMessage, isNotNull);
+      expect(delivery.errorMessage, isNotNull);
+      expect(order.orders, isEmpty);
+      expect(review.reviews, isEmpty);
+      expect(delivery.deliveries, isEmpty);
+      expect(order.isLoading, isFalse);
+      expect(review.isLoading, isFalse);
+      expect(delivery.isLoading, isFalse);
+
+      // The same listeners resume after the connection returns. No new
+      // subscriptions are created.
+      db.customerOrderStream('cust_1').add([_order('o1')]);
+      db.reviewStream.add([_review('r1')]);
+      db.personDeliveryStream('driver_1').add([_delivery('d1')]);
+      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(Duration.zero);
+
+      expect(order.orders.single.orderId, 'o1');
+      expect(review.reviews.single.reviewId, 'r1');
+      expect(delivery.deliveries.single.deliveryId, 'd1');
+      expect(order.errorMessage, isNull);
+      expect(review.errorMessage, isNull);
+      expect(delivery.errorMessage, isNull);
+      expect(
+        db.calls.where((call) => call == 'watchOrdersForCustomer:cust_1').length,
+        1,
+      );
+      expect(db.calls.where((call) => call == 'watchReviews').length, 1);
+      expect(
+        db.calls
+            .where((call) => call == 'watchDeliveriesForPerson:driver_1')
+            .length,
+        1,
+      );
+      order.dispose();
+      review.dispose();
+      delivery.dispose();
+      await db.closeStreams();
+    });
+
+    test('repeated start calls do not create duplicate subscriptions', () async {
+      final db = _FakeDatabaseService();
+      final order = OrderProvider(databaseService: db, persistLocally: false);
+      final review = ReviewProvider(
+        databaseService: db,
+        persistLocally: false,
+        seedDemoReviews: false,
+      );
+      final delivery = DeliveryProvider(
+        databaseService: db,
+        persistLocally: false,
+      );
+      AppConfig.useFirebase = true;
+
+      order.startRealtimeForCustomer('cust_1');
+      order.startRealtimeForCustomer('cust_1');
+      review.startRealtime();
+      review.startRealtime();
+      delivery.startRealtimeForDeliveryPerson('driver_1');
+      delivery.startRealtimeForDeliveryPerson('driver_1');
+
+      expect(
+        db.calls.where((call) => call == 'watchOrdersForCustomer:cust_1').length,
+        1,
+      );
+      expect(db.calls.where((call) => call == 'watchReviews').length, 1);
+      expect(
+        db.calls
+            .where((call) => call == 'watchDeliveriesForPerson:driver_1')
+            .length,
+        1,
+      );
+      expect(db.customerOrderStream('cust_1').hasListener, isTrue);
+      expect(db.reviewStream.hasListener, isTrue);
+      expect(db.personDeliveryStream('driver_1').hasListener, isTrue);
+
+      order.dispose();
+      review.dispose();
+      delivery.dispose();
+      await Future<void>.delayed(Duration.zero);
+      expect(db.customerOrderStream('cust_1').hasListener, isFalse);
+      expect(db.reviewStream.hasListener, isFalse);
+      expect(db.personDeliveryStream('driver_1').hasListener, isFalse);
+      await db.closeStreams();
+    });
+
+    testWidgets('admin logout cancels all live listeners',
+        (WidgetTester tester) async {
+      final db = _FakeDatabaseService();
+      final order = OrderProvider(databaseService: db, persistLocally: false);
+      final review = ReviewProvider(
+        databaseService: db,
+        persistLocally: false,
+        seedDemoReviews: false,
+      );
+      final delivery = DeliveryProvider(
+        databaseService: db,
+        persistLocally: false,
+      );
+      final auth = await _buildAuth();
+      AppConfig.useFirebase = true;
+
+      await _pumpScope(
+        tester,
+        auth: auth.provider,
+        order: order,
+        review: review,
+        delivery: delivery,
+      );
+      await tester.pumpAndSettle();
+      await _emitAuth(
+        tester,
+        auth.controller,
+        _user('admin_1', role: UserRole.restaurantAdmin),
+      );
+      expect(db.adminOrderStream.hasListener, isTrue);
+      expect(db.allDeliveryStream.hasListener, isTrue);
+      expect(db.reviewStream.hasListener, isTrue);
+
+      await _emitAuth(tester, auth.controller, null);
+      expect(db.adminOrderStream.hasListener, isFalse);
+      expect(db.allDeliveryStream.hasListener, isFalse);
+      expect(db.reviewStream.hasListener, isFalse);
+      expect(order.orders, isEmpty);
+      expect(review.reviews, isEmpty);
+      expect(delivery.deliveries, isEmpty);
+      await auth.controller.close();
+      await db.closeStreams();
+    });
+
+    test('local writes and snapshots do not create duplicate records',
+        () async {
+      final db = _FakeDatabaseService();
+      final orderProvider =
+          OrderProvider(databaseService: db, persistLocally: false);
+      final reviewProvider = ReviewProvider(
+        databaseService: db,
+        persistLocally: false,
+        seedDemoReviews: false,
+      );
+      AppConfig.useFirebase = true;
+
+      orderProvider.startRealtimeForCustomer('cust_1');
+      reviewProvider.startRealtime();
+
+      db.onCreateOrder = (order) async {
+        db.customerOrderStream('cust_1').add([order]);
+        await Future<void>.delayed(Duration.zero);
+      };
+      db.onCreateReview = (review) async {
+        db.reviewStream.add([review]);
+        await Future<void>.delayed(Duration.zero);
+      };
+
+      const food = FoodModel(
+        foodId: 'food_1',
+        restaurantId: 'rest_1',
+        categoryId: 'cat_1',
+        foodName: 'Test Food',
+        description: 'Test description',
+        price: 10,
+      );
+      final placed = await orderProvider.placeOrder(
+        customerId: 'cust_1',
+        customerName: 'Test Customer',
+        customerPhone: '0911223344',
+        restaurantId: 'rest_1',
+        restaurantName: 'Test Restaurant',
+        cartItems: const [
+          CartItemModel(food: food, quantity: 1),
+        ],
+        deliveryAddress: 'Bole, Addis Ababa',
+        subtotal: 10,
+        deliveryFee: 2,
+        paymentMethod: PaymentMethod.cashOnDelivery,
+      );
+      await Future<void>.delayed(Duration.zero);
+
+      expect(placed, isNotNull);
+      expect(
+        orderProvider.orders
+            .where((order) => order.orderId == placed!.orderId)
+            .length,
+        1,
+      );
+
+      final reviewError = await reviewProvider.submitReview(
+        order: _order('delivered_order', status: OrderStatus.delivered),
+        customerId: 'cust_1',
+        customerName: 'Test Customer',
+        restaurantId: 'rest_1',
+        rating: 5,
+        comment: 'Great food',
+      );
+      await Future<void>.delayed(Duration.zero);
+
+      expect(reviewError, isNull);
+      expect(reviewProvider.reviews.length, 1);
+      orderProvider.dispose();
+      reviewProvider.dispose();
+      await db.closeStreams();
+    });
+
+    test('demo mode does not start Firebase streams', () async {
+      final db = _FakeDatabaseService();
+      final order = OrderProvider(databaseService: db, persistLocally: false);
+      final review = ReviewProvider(
+        databaseService: db,
+        persistLocally: false,
+        seedDemoReviews: true,
+      );
+      final delivery = DeliveryProvider(
+        databaseService: db,
+        persistLocally: false,
+      );
+      AppConfig.useFirebase = false;
+
+      order.startRealtimeForCustomer('cust_1');
+      order.startRealtimeForAdmin();
+      order.startRealtimeForDeliveryPerson('driver_1');
+      review.startRealtime();
+      delivery.startRealtimeForAdmin();
+      delivery.startRealtimeForDeliveryPerson('driver_1');
+
+      expect(db.calls, isEmpty);
+      expect(db.customerOrderStream('cust_1').hasListener, isFalse);
+      expect(db.reviewStream.hasListener, isFalse);
+      expect(db.personDeliveryStream('driver_1').hasListener, isFalse);
+
+      await review.loadReviews();
+      expect(review.reviews, isNotEmpty);
+      order.dispose();
+      review.dispose();
+      delivery.dispose();
+      await db.closeStreams();
     });
   });
 }

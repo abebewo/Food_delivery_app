@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
+import '../../core/constants/app_config.dart';
 import '../../models/user_model.dart';
 import '../../providers/auth_provider.dart';
 import '../../providers/delivery_provider.dart';
@@ -63,8 +64,22 @@ class _UserDataScopeState extends State<UserDataScope> {
     final reviewProvider = context.read<ReviewProvider>();
     final deliveryProvider = context.read<DeliveryProvider>();
 
-    reviewProvider.loadReviews();
+    if (AppConfig.useFirebase) {
+      reviewProvider.startRealtime();
+      switch (user.role) {
+        case UserRole.customer:
+          orderProvider.startRealtimeForCustomer(user.userId);
+        case UserRole.restaurantAdmin:
+          orderProvider.startRealtimeForAdmin();
+          deliveryProvider.startRealtimeForAdmin();
+        case UserRole.deliveryPerson:
+          orderProvider.startRealtimeForDeliveryPerson(user.userId);
+          deliveryProvider.startRealtimeForDeliveryPerson(user.userId);
+      }
+      return;
+    }
 
+    reviewProvider.loadReviews();
     switch (user.role) {
       case UserRole.customer:
         orderProvider.loadOrders(customerId: user.userId);
