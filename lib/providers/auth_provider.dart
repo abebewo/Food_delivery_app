@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 
 import '../core/constants/app_config.dart';
@@ -27,6 +29,9 @@ class AuthProvider extends ChangeNotifier {
   UserModel? _user;
   bool _isLoading = false;
   String? _errorMessage;
+  StreamSubscription<UserModel?>? _authSubscription;
+  bool _initialized = false;
+  bool _disposed = false;
 
   AuthStatus get status => _status;
   UserModel? get user => _user;
@@ -36,25 +41,71 @@ class AuthProvider extends ChangeNotifier {
       _status == AuthStatus.authenticated && _user != null;
 
   /// Called once at app start to restore an existing session.
+  ///
+  /// It listens to auth changes so sign-in, sign-out, and account switches
+  /// update the UI. A second call does nothing, so there is only one listener.
   Future<void> initialize() async {
+    if (_initialized || _disposed) return;
+    _initialized = true;
     _setLoading(true);
-    try {
-      final current = await _authService.currentUser();
-      if (current != null) {
-        _user = current;
-        _status = AuthStatus.authenticated;
-      } else {
+
+    final firstEvent = Completer<void>();
+    await _authSubscription?.cancel();
+    _authSubscription = _authService.watchAuthState().listen(
+      (profile) {
+        if (_disposed) return;
+        _errorMessage = null;
+        _applyAuthUser(profile);
+        _isLoading = false;
+        notifyListeners();
+        _completeQuietly(firstEvent);
+      },
+      onError: (Object error) {
+        if (_disposed) return;
         _user = null;
         _status = AuthStatus.unauthenticated;
-      }
-      _errorMessage = null;
-    } catch (error) {
-      _user = null;
-      _status = AuthStatus.unauthenticated;
-      _errorMessage = error.toString();
-    } finally {
-      _setLoading(false);
-    }
+        _errorMessage = _authErrorMessage(error);
+        _isLoading = false;
+        notifyListeners();
+        _completeQuietly(firstEvent);
+      },
+      onDone: () {
+        if (_disposed) return;
+        if (_status == AuthStatus.unknown) {
+          _status = AuthStatus.unauthenticated;
+          _isLoading = false;
+          notifyListeners();
+        }
+        _completeQuietly(firstEvent);
+      },
+    );
+
+    await firstEvent.future;
+  }
+
+  void _applyAuthUser(UserModel? profile) {
+    final nextStatus = profile == null
+        ? AuthStatus.unauthenticated
+        : AuthStatus.authenticated;
+    _user = profile;
+    _status = nextStatus;
+  }
+
+  void _completeQuietly(Completer<void> completer) {
+    if (!completer.isCompleted) completer.complete();
+  }
+
+  String _authErrorMessage(Object error) {
+    if (error is AuthException) return error.message;
+    return 'Could not check your sign-in status. Please try again.';
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _authSubscription?.cancel();
+    _authSubscription = null;
+    super.dispose();
   }
 
   Future<bool> register({
@@ -302,6 +353,6 @@ class AuthProvider extends ChangeNotifier {
 
   void _setLoading(bool value) {
     _isLoading = value;
-    notifyListeners();
+    if (!_disposed) notifyListeners();
   }
 }
