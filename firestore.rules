@@ -1,0 +1,86 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function userRole() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && userRole() == 'restaurantAdmin';
+    }
+
+    function isDeliveryPerson() {
+      return isSignedIn() && userRole() == 'deliveryPerson';
+    }
+
+    // User profiles: owners read/write their own profile; cannot self-promote role.
+    match /users/{userId} {
+      allow read: if isSignedIn() && (request.auth.uid == userId || isAdmin());
+      allow create: if isSignedIn()
+        && request.auth.uid == userId
+        && request.resource.data.role == 'customer';
+      allow update: if isSignedIn()
+        && request.auth.uid == userId
+        && request.resource.data.role == resource.data.role;
+      allow delete: if false;
+    }
+
+    // Public catalog: anyone can read; only restaurant admins can modify.
+    match /restaurants/{restaurantId} {
+      allow read: if true;
+      allow create, update, delete: if isAdmin();
+    }
+
+    match /categories/{categoryId} {
+      allow read: if true;
+      allow create, update, delete: if isAdmin();
+    }
+
+    match /foods/{foodId} {
+      allow read: if true;
+      allow create, update, delete: if isAdmin();
+    }
+
+    // Orders: customers create & read their own; admins & delivery manage statuses.
+    match /orders/{orderId} {
+      allow create: if isSignedIn()
+        && request.resource.data.customerId == request.auth.uid
+        && request.resource.data.orderStatus == 'orderPlaced';
+      allow read: if isSignedIn() && (
+        resource.data.customerId == request.auth.uid
+        || isAdmin()
+        || isDeliveryPerson()
+      );
+      allow update: if isAdmin() || isDeliveryPerson();
+      allow delete: if false;
+    }
+
+    // Reviews: publicly readable; only signed-in owner of a delivered order can create.
+    match /reviews/{reviewId} {
+      allow read: if true;
+      allow create: if isSignedIn()
+        && request.resource.data.customerId == request.auth.uid
+        && request.resource.data.rating >= 1
+        && request.resource.data.rating <= 5
+        && get(/databases/$(database)/documents/orders/$(request.resource.data.orderId)).data.customerId == request.auth.uid
+        && get(/databases/$(database)/documents/orders/$(request.resource.data.orderId)).data.orderStatus == 'delivered';
+      allow update, delete: if false;
+    }
+
+    // Deliveries: customer (for their order), admin, or delivery person can read.
+    match /deliveries/{deliveryId} {
+      allow read: if isSignedIn() && (
+        isAdmin()
+        || isDeliveryPerson()
+        || get(/databases/$(database)/documents/orders/$(resource.data.orderId)).data.customerId == request.auth.uid
+      );
+      allow create, update: if isDeliveryPerson() || isAdmin();
+      allow delete: if false;
+    }
+  }
+}
