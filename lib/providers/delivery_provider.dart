@@ -20,31 +20,63 @@ class DeliveryProvider extends ChangeNotifier {
 
   final List<DeliveryModel> _deliveries = [];
   bool _isLoading = false;
+  int _loadVersion = 0;
 
   List<DeliveryModel> get deliveries => List.unmodifiable(_deliveries);
   bool get isLoading => _isLoading;
 
-  Future<void> loadDeliveries() async {
+  Future<void> loadDeliveries() {
+    return _loadDeliveries(() => _databaseService.getDeliveries());
+  }
+
+  /// Loads all deliveries for a restaurant administrator.
+  Future<void> loadAllDeliveries() {
+    return _loadDeliveries(() => _databaseService.getDeliveries());
+  }
+
+  /// Loads only deliveries assigned to [deliveryPersonId] in Firebase mode.
+  Future<void> loadDeliveriesForPerson(String deliveryPersonId) {
+    return _loadDeliveries(
+      () => _databaseService.getDeliveriesForPerson(deliveryPersonId),
+    );
+  }
+
+  /// Clears all deliveries and ignores any load that is still in progress.
+  void clear() {
+    _loadVersion++;
+    if (_deliveries.isEmpty && !_isLoading) return;
+    _deliveries.clear();
+    _isLoading = false;
+    notifyListeners();
+  }
+
+  Future<void> _loadDeliveries(
+    Future<List<DeliveryModel>> Function() loadRemote,
+  ) async {
+    final requestId = ++_loadVersion;
     _isLoading = true;
     notifyListeners();
 
     try {
+      List<DeliveryModel>? loaded;
       if (AppConfig.useFirebase) {
-        final remote = await _databaseService.getDeliveries();
-        _deliveries
-          ..clear()
-          ..addAll(remote);
+        loaded = await loadRemote();
       } else if (persistLocally) {
-        final local = await _loadLocalDeliveries();
+        loaded = await _loadLocalDeliveries();
+      }
+      if (requestId != _loadVersion) return;
+      if (loaded != null) {
         _deliveries
           ..clear()
-          ..addAll(local);
+          ..addAll(loaded);
       }
     } catch (_) {
       // Keep running with in-memory list if storage is unavailable.
     } finally {
-      _isLoading = false;
-      notifyListeners();
+      if (requestId == _loadVersion) {
+        _isLoading = false;
+        notifyListeners();
+      }
     }
   }
 

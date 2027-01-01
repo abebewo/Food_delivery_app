@@ -29,6 +29,7 @@ class ReviewProvider extends ChangeNotifier {
   final List<ReviewModel> _reviews = [];
   bool _isLoading = false;
   bool _isSubmitting = false;
+  int _loadVersion = 0;
 
   List<ReviewModel> get reviews => List.unmodifiable(_reviews);
   bool get isLoading => _isLoading;
@@ -36,17 +37,20 @@ class ReviewProvider extends ChangeNotifier {
 
   /// Loads reviews from Firestore or local storage (seeding demo reviews once).
   Future<void> loadReviews() async {
+    final requestId = ++_loadVersion;
     _isLoading = true;
     notifyListeners();
 
     try {
       if (AppConfig.useFirebase) {
         final remote = await _databaseService.getReviews();
+        if (requestId != _loadVersion) return;
         _reviews
           ..clear()
           ..addAll(remote);
       } else if (persistLocally) {
         final local = await _loadLocalReviews();
+        if (requestId != _loadVersion) return;
         _reviews
           ..clear()
           ..addAll(local.isNotEmpty || !seedDemoReviews
@@ -59,13 +63,25 @@ class ReviewProvider extends ChangeNotifier {
       }
       _reviews.sort((a, b) => b.createdAt.compareTo(a.createdAt));
     } catch (_) {
+      if (requestId != _loadVersion) return;
       if (_reviews.isEmpty && seedDemoReviews) {
         _reviews.addAll(DemoData.sampleReviews);
       }
     } finally {
-      _isLoading = false;
-      notifyListeners();
+      if (requestId == _loadVersion) {
+        _isLoading = false;
+        notifyListeners();
+      }
     }
+  }
+
+  /// Clears all reviews and ignores any load that is still in progress.
+  void clear() {
+    _loadVersion++;
+    if (_reviews.isEmpty && !_isLoading) return;
+    _reviews.clear();
+    _isLoading = false;
+    notifyListeners();
   }
 
   /// All reviews tied to [restaurantId] (restaurant & food reviews).

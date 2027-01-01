@@ -112,6 +112,57 @@ class DatabaseService {
     return orders;
   }
 
+  /// Fetches orders that are ready for pickup and not yet delivered.
+  Future<List<OrderModel>> getReadyForPickupOrders() async {
+    final db = _firestore;
+    if (!AppConfig.useFirebase || db == null) return const [];
+
+    final snapshot = await db
+        .collection('orders')
+        .where('orderStatus', isEqualTo: OrderStatus.readyForPickup.value)
+        .get();
+    final orders = snapshot.docs
+        .map((doc) => OrderModel.fromMap(doc.data(), documentId: doc.id))
+        .toList();
+    orders.sort((a, b) => b.createdAt.compareTo(a.createdAt));
+    return orders;
+  }
+
+  /// Fetches orders assigned to [deliveryPersonId] plus ready-for-pickup orders.
+  ///
+  /// Delivery staff need ready orders to accept new deliveries, and their own
+  /// assigned orders to complete them. Other orders are not loaded.
+  Future<List<OrderModel>> getOrdersForDeliveryPerson(
+    String deliveryPersonId,
+  ) async {
+    final db = _firestore;
+    if (!AppConfig.useFirebase || db == null) return const [];
+
+    final deliveries = await getDeliveriesForPerson(deliveryPersonId);
+    final orderIds = deliveries
+        .map((delivery) => delivery.orderId)
+        .where((id) => id.isNotEmpty)
+        .toSet();
+
+    final byId = <String, OrderModel>{};
+    for (final orderId in orderIds) {
+      final snapshot = await db.collection('orders').doc(orderId).get();
+      final data = snapshot.data();
+      if (snapshot.exists && data != null) {
+        byId[orderId] = OrderModel.fromMap(data, documentId: snapshot.id);
+      }
+    }
+
+    final readyOrders = await getReadyForPickupOrders();
+    for (final order in readyOrders) {
+      byId[order.orderId] = order;
+    }
+
+    final orders = byId.values.toList();
+    orders.sort((a, b) => b.createdAt.compareTo(a.createdAt));
+    return orders;
+  }
+
   /// Updates an order's tracking status in Firestore.
   Future<void> updateOrderStatus(
     String orderId,
@@ -197,6 +248,22 @@ class DatabaseService {
     if (!AppConfig.useFirebase || db == null) return const [];
 
     final snapshot = await db.collection('deliveries').get();
+    return snapshot.docs
+        .map((doc) => DeliveryModel.fromMap(doc.data(), documentId: doc.id))
+        .toList();
+  }
+
+  /// Fetches delivery assignments for one delivery person only.
+  Future<List<DeliveryModel>> getDeliveriesForPerson(
+    String deliveryPersonId,
+  ) async {
+    final db = _firestore;
+    if (!AppConfig.useFirebase || db == null) return const [];
+
+    final snapshot = await db
+        .collection('deliveries')
+        .where('deliveryPersonId', isEqualTo: deliveryPersonId)
+        .get();
     return snapshot.docs
         .map((doc) => DeliveryModel.fromMap(doc.data(), documentId: doc.id))
         .toList();

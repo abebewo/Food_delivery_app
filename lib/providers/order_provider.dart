@@ -28,6 +28,7 @@ class OrderProvider extends ChangeNotifier {
   bool _isLoading = false;
   bool _isPlacingOrder = false;
   String? _errorMessage;
+  int _loadVersion = 0;
 
   List<OrderModel> get orders => List.unmodifiable(_orders);
   bool get isLoading => _isLoading;
@@ -101,30 +102,69 @@ class OrderProvider extends ChangeNotifier {
     await updateOrderStatus(orderId, OrderStatus.rejected);
   }
 
-  /// Loads saved orders from Firestore (when enabled) or local storage.
-  Future<void> loadOrders({String? customerId}) async {
+  /// Loads orders for a customer, or local demo orders when Firebase is off.
+  Future<void> loadOrders({String? customerId}) {
+    return _loadOrders(
+      (customerId == null || customerId.isEmpty)
+          ? null
+          : () => _databaseService.getOrdersForCustomer(customerId),
+    );
+  }
+
+  /// Loads all orders for a restaurant administrator.
+  Future<void> loadOrdersForAdmin() {
+    return _loadOrders(() => _databaseService.getAllOrders());
+  }
+
+  /// Loads ready-for-pickup orders and orders assigned to [deliveryPersonId].
+  Future<void> loadOrdersForDeliveryPerson(String deliveryPersonId) {
+    return _loadOrders(
+      () => _databaseService.getOrdersForDeliveryPerson(deliveryPersonId),
+    );
+  }
+
+  /// Clears all orders and ignores any load that is still in progress.
+  void clear() {
+    _loadVersion++;
+    if (_orders.isEmpty && !_isLoading && _errorMessage == null) return;
+    _orders.clear();
+    _isLoading = false;
+    _errorMessage = null;
+    notifyListeners();
+  }
+
+  Future<void> _loadOrders(
+    Future<List<OrderModel>> Function()? loadRemote,
+  ) async {
+    final requestId = ++_loadVersion;
     _isLoading = true;
     _errorMessage = null;
     notifyListeners();
 
     try {
-      if (AppConfig.useFirebase && customerId != null && customerId.isNotEmpty) {
-        final remote = await _databaseService.getOrdersForCustomer(customerId);
-        _orders
-          ..clear()
-          ..addAll(remote);
+      List<OrderModel>? loaded;
+      if (AppConfig.useFirebase) {
+        loaded = loadRemote == null
+            ? const <OrderModel>[]
+            : await loadRemote();
       } else if (persistLocally) {
-        final local = await _loadLocalOrders();
+        loaded = await _loadLocalOrders();
+      }
+      if (requestId != _loadVersion) return;
+      if (loaded != null) {
         _orders
           ..clear()
-          ..addAll(local);
+          ..addAll(loaded);
+        _orders.sort((a, b) => b.createdAt.compareTo(a.createdAt));
       }
-      _orders.sort((a, b) => b.createdAt.compareTo(a.createdAt));
     } catch (error) {
+      if (requestId != _loadVersion) return;
       _errorMessage = 'Could not load orders: $error';
     } finally {
-      _isLoading = false;
-      notifyListeners();
+      if (requestId == _loadVersion) {
+        _isLoading = false;
+        notifyListeners();
+      }
     }
   }
 
