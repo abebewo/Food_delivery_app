@@ -50,7 +50,11 @@ class AuthProvider extends ChangeNotifier {
     _setLoading(true);
 
     final firstEvent = Completer<void>();
-    await _authSubscription?.cancel();
+    final previousSubscription = _authSubscription;
+    if (previousSubscription != null) {
+      await previousSubscription.cancel();
+      if (_disposed) return;
+    }
     _authSubscription = _authService.watchAuthState().listen(
       (profile) {
         if (_disposed) return;
